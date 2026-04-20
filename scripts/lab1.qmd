@@ -1,0 +1,158 @@
+---
+title: "lab1 - Watershed Analysis"
+author: 'Isa Elias'
+date: todays date - claude fil in here wiht auto date function
+theme: yeti
+format: html
+---
+
+## Load libs
+
+```{r}
+library(here)
+library(lubridate)
+library(tidyverse)
+```
+
+## Question 1. Estimating evapotranspiration
+
+Q = A(P-ET)
+
+ET=P-Q/A
+
+```{r}
+watershed <- c('Oregon', 'Santa Barbara')
+P <- c(84, 22)/12 # ft / yr
+Q <- c(122, 19)*60*60*24*365 # ft3 / yr
+A <- c(6.21E7, 2.82E8)*3.28084^2 # ft2
+ET = P-Q/A
+ 
+q1_df <- data.frame(
+  watershed = watershed,
+  P = P,
+  Q = Q,
+  A = A,
+  ET = ET,
+  ET_A = ET/A
+)
+
+ET_in <- q1_df$ET * 12  # convert ft/yr to in/yr
+
+cat(sprintf("I expect the ET for the Oregon watershed to be %.2f inches, and the Santa Barbara watershed to be %.2f inches.\n",
+            ET_in[1], ET_in[2]))
+
+```
+
+## Question 2. Observations
+
+I was initially surprised that the SB watershed approximates higher ET than Oregon given that the latter has much more vegetation to conduct evapotranspiration. However, SB area is larger (\~4.5x), which will make it collect more water, providing more input for ET and runoff (Q). Even so, Andrew Experimental Forest receives greater annual precipitation each year ( \~4x). Normalizing by area, Andrew Forest watershed sees roughly 3x greater ET per unit area, which makes sense.
+
+This equation suggests that all the received precipitation goes to either runoff (Q) or evapotranspiration (ET). Groundwater infiltration, snowpack storage and subsequent melting, and canopy interception loss are all components that will have an effect here. Soil, geology, and drainage density will affect the groundwater infiltration rates. For areas that have high groundwater infiltration, ET would be overestimated since the precipitation wouldn't "show" in the runoff (Q), so it would falsely appear that all that water is evapotranspired. At a higher latitude, Oregon would receive more snow generally and thus more runoff would be generated from that source of water, not just precipitation, which would tend to underestimate E. Lastly, California tends to receive a majority of precipitation in short, high intensity rain events, which should increase peak runoff, while Oregon has more consistent, lower intensity rains. This, along with drainage density, will change the discharge hydrograph.
+
+## Question 3. Yearly time series
+
+```{r}
+# load yearly data
+oregon_yr <- read.csv(here("data/Lab1_Data/LookoutCreek_Yearly.csv"))
+sb_yr     <- read.csv(here("data/Lab1_Data/SantaCruzCreek_Yearly.csv"))
+
+names(oregon_yr) <- c("date", "Q_cfs", "P_in")
+names(sb_yr)     <- c("date", "Q_cfs", "P_in")
+
+# convert Q from ft3/s to ft3, P from in to ft
+oregon_yr <- oregon_yr |>
+  mutate(
+    Q_ft3 = Q_cfs * 60*60*24*365,
+    P_ft  = P_in / 12
+  )
+
+sb_yr <- sb_yr |>
+  filter(P_in > 0) |>
+  mutate(
+    Q_ft3 = Q_cfs * 60*60*24*365,
+    P_ft  = P_in / 12
+  )
+
+# linear fits: Q = A*P - A*ET  =>  slope ~ A, intercept ~ -A*ET
+lm_or <- lm(Q_ft3 ~ P_ft, data = oregon_yr)
+lm_sb <- lm(Q_ft3 ~ P_ft, data = sb_yr)
+
+# combine for plotting
+oregon_yr$watershed <- "Oregon"
+sb_yr$watershed     <- "Santa Barbara"
+all_yr <- bind_rows(oregon_yr, sb_yr)
+
+ggplot(all_yr, aes(x = P_ft, y = Q_ft3, color = watershed)) +
+  geom_point(size = 2) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(
+    x = "Annual Precipitation (ft)",
+    y = "Annual Discharge (ft3)",
+    title = "Annual Discharge vs. Precipitation by Watershed",
+    color = "Watershed"
+  ) +
+  theme_minimal()
+
+# print slope and intercept
+cat("Oregon — slope (A):", coef(lm_or)[2],
+    "| intercept (-A·ET):", coef(lm_or)[1], "\n")
+cat("Oregon — ET from regression:", -coef(lm_or)[1] / coef(lm_or)[2] * 12, "in\n\n")
+
+cat("Santa Barbara — slope (A):", coef(lm_sb)[2],
+    "| intercept (-A·ET):", coef(lm_sb)[1], "\n")
+cat("Santa Barbara — ET from regression:", -coef(lm_sb)[1] / coef(lm_sb)[2] * 12, "in\n")
+```
+
+The slope for SB is around 6.8E8, while for Andrews Forest it's around 8.4E8. This should reflect area in the calculation. Andrews forest is pretty close to that given in the instructions, which I assume are "truth", just slightly overestimated. SB however is far off; it's estimated at \~5x lesser area than what we're given.
+
+The ET in Q3 and Q1 for Andrews is very close (14.03 in vs. 14.39 in), while its far off for SB (9.8 in vs. 19.63 in). I think this reflects the fact that the equation assumes steady state while the watershed is in a constant dynamism and constantly changing in response to precipitation events (or lack thereof), with responses driven by geology, drainage density, vegetation cover, etc. Also, due to SB's highly variable climate, a few anomalously wet years drive most of the discharge signal, meaning the regression doesn't represent a long term mean the way Oregon's does. It also has less usable data points, lowering confidence. That particular watershed in SB could have significant groundwater capacity and high infiltration, meaning that in wet years lots of the discharge goes to storage rather than runoff and the ET is artificially driven lower. Lastly, the equoation assumes dS/dt = 0 where S is storage, but in SB's variable Mediterranean climate with prolonged dry and wet periods, that assumption is likely not as valid as in Oregon.
+
+## Q4. Monthly time series
+
+```{r}
+oregon_mo <- read.csv(here("data/Lab1_Data/LookoutCreek_Monthly.csv"))
+sb_mo     <- read.csv(here("data/Lab1_Data/SantaCruzCreek_Monthly.csv"))
+
+names(oregon_mo) <- c("date", "Q_cfs", "P_in")
+names(sb_mo)     <- c("date", "Q_cfs", "P_in")
+
+# ET from Q1 (ft/yr), distributed evenly across months
+ET_or_mo <- q1_df$ET[1] / 12  # ft/month
+ET_sb_mo <- q1_df$ET[2] / 12
+
+prep_monthly <- function(df, area, ET_mo) {
+  df |>
+    mutate(
+      date      = mdy(date),
+      days      = days_in_month(date),
+      Q_ft3     = Q_cfs * 60*60*24 * days,        # ft3/month
+      P_ft      = P_in / 12,                       # ft/month
+      APminusET = area * (P_ft - ET_mo)            # ft3/month
+    )
+}
+
+oregon_mo <- prep_monthly(oregon_mo, A[1], ET_or_mo)
+sb_mo     <- prep_monthly(sb_mo,     A[2], ET_sb_mo)
+
+plot_q4 <- function(df, title) {
+  df |>
+    select(date, Q_ft3, APminusET) |>
+    pivot_longer(c(Q_ft3, APminusET), names_to = "variable", values_to = "value") |>
+    mutate(variable = recode(variable,
+      Q_ft3     = "Observed Q",
+      APminusET = "A(P - ET)"
+    )) |>
+    ggplot(aes(x = date, y = value, color = variable)) +
+    geom_line() +
+    labs(
+      title = title,
+      x     = "Date",
+      y     = "Volume (ft3/month)",
+      color = NULL
+    ) +
+    theme_minimal()
+}
+
+plot_q4(oregon_mo, "Oregon (Lookout Creek) — Monthly Q vs. A(P - ET)")
+plot_q4(sb_mo,     "Santa Barbara (Santa Cruz Creek) — Monthly Q vs. A(P - ET)")
+```
